@@ -8,6 +8,8 @@ import { hookDescriptor } from './hook'
 import { mcpDescriptor } from './mcp'
 import { pluginDescriptor } from './plugin'
 import { marketplaceDescriptor } from './marketplace'
+import { codexConfigDescriptor } from './codexConfig'
+import { codexUsageDescriptor } from './codexUsage'
 import { claudemdDescriptor } from './claudemd'
 import { memoryDescriptor } from './memory'
 import { conversationDescriptor } from './conversation'
@@ -16,6 +18,8 @@ export * from './types'
 export * from './knowledge'
 
 export const descriptors: Record<Kind, UiDescriptor<any>> = {
+  codexConfig: codexConfigDescriptor,
+  codexUsage: codexUsageDescriptor,
   claudemd: claudemdDescriptor,
   memory: memoryDescriptor,
   agent: agentDescriptor,

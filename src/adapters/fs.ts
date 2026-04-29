@@ -24,6 +24,21 @@ export interface ProjectHit {
   has_claude_dir: boolean
 }
 
+export interface CodexMcpServerShape {
+  name: string
+  type?: string
+  command?: string
+  args?: string[]
+  env?: Record<string, string>
+  url?: string
+  enabled?: boolean
+}
+
+export interface CodexPluginShape {
+  name: string
+  enabled?: boolean
+}
+
 export const fs = {
   homeDir: (): Promise<string> => invoke('home_dir'),
   readText: (path: string): Promise<string> => invoke('read_text', { path }),
@@ -35,6 +50,29 @@ export const fs = {
   writeJson: (path: string, value: unknown): Promise<void> => {
     recordSelfWrite(path)
     return invoke('write_json', { path, value })
+  },
+  readCodexPlugins: (path: string): Promise<CodexPluginShape[]> =>
+    invoke('read_codex_plugins', { path }),
+  writeCodexPlugin: (path: string, plugin: CodexPluginShape): Promise<void> => {
+    recordSelfWrite(path)
+    return invoke('write_codex_plugin', { path, plugin })
+  },
+  deleteCodexPlugin: (path: string, name: string): Promise<void> => {
+    recordSelfWrite(path)
+    return invoke('delete_codex_plugin', { path, name })
+  },
+  readCodexMcpServers: (path: string): Promise<CodexMcpServerShape[]> =>
+    invoke('read_codex_mcp_servers', { path }),
+  writeCodexMcpServer: (
+    path: string,
+    server: CodexMcpServerShape,
+  ): Promise<void> => {
+    recordSelfWrite(path)
+    return invoke('write_codex_mcp_server', { path, server })
+  },
+  deleteCodexMcpServer: (path: string, name: string): Promise<void> => {
+    recordSelfWrite(path)
+    return invoke('delete_codex_mcp_server', { path, name })
   },
   pathExists: (path: string): Promise<boolean> => invoke('path_exists', { path }),
   ensureDir: (path: string): Promise<void> => invoke('ensure_dir', { path }),

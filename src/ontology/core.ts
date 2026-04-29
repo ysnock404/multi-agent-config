@@ -1,6 +1,8 @@
 import { z } from 'zod'
 
 export const Kind = z.enum([
+  'codexConfig',
+  'codexUsage',
   'claudemd',
   'memory',
   'agent',
@@ -14,6 +16,9 @@ export const Kind = z.enum([
   'conversation',
 ])
 export type Kind = z.infer<typeof Kind>
+
+export const ProviderId = z.enum(['claude', 'codex'])
+export type ProviderId = z.infer<typeof ProviderId>
 
 export const Scope = z.discriminatedUnion('type', [
   z.object({ type: z.literal('user') }),

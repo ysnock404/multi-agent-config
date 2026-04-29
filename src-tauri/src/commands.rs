@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tauri::{Emitter, State};
+use toml_edit::{value, Array, DocumentMut, Item, Table, Value};
 
 #[derive(Serialize, Deserialize)]
 pub struct DirEntry {
@@ -44,6 +45,288 @@ pub struct WatcherState(pub Mutex<Option<RecommendedWatcher>>);
 
 fn to_err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct CodexMcpServer {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub transport_type: Option<String>,
+    pub command: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: HashMap<String, String>,
+    pub url: Option<String>,
+    pub enabled: Option<bool>,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct CodexPlugin {
+    pub name: String,
+    pub enabled: Option<bool>,
+}
+
+fn parse_toml_doc(input: &str) -> Result<DocumentMut, String> {
+    input.parse::<DocumentMut>().map_err(to_err)
+}
+
+fn render_toml_doc(input: &str, doc: &DocumentMut) -> String {
+    let mut output = doc.to_string();
+    if !input.ends_with('\n') {
+        while output.ends_with('\n') {
+            output.pop();
+        }
+    }
+    output
+}
+
+fn table_string(table: &Table, key: &str) -> Option<String> {
+    table
+        .get(key)
+        .and_then(Item::as_value)
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned)
+}
+
+fn table_bool(table: &Table, key: &str) -> Option<bool> {
+    table
+        .get(key)
+        .and_then(Item::as_value)
+        .and_then(Value::as_bool)
+}
+
+fn table_string_array(table: &Table, key: &str) -> Vec<String> {
+    table
+        .get(key)
+        .and_then(Item::as_value)
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn env_from_item(item: &Item) -> HashMap<String, String> {
+    if let Some(table) = item.as_table() {
+        return table
+            .iter()
+            .filter_map(|(key, value)| {
+                value
+                    .as_value()
+                    .and_then(Value::as_str)
+                    .map(|v| (key.to_string(), v.to_string()))
+            })
+            .collect();
+    }
+    if let Some(inline) = item.as_value().and_then(Value::as_inline_table) {
+        return inline
+            .iter()
+            .filter_map(|(key, value)| {
+                value
+                    .as_str()
+                    .map(|v| (key.to_string(), v.to_string()))
+            })
+            .collect();
+    }
+    HashMap::new()
+}
+
+fn plugin_enabled_from_item(item: &Item) -> Option<bool> {
+    item.as_table()
+        .and_then(|table| table_bool(table, "enabled"))
+        .or_else(|| {
+            item.as_value()
+                .and_then(Value::as_inline_table)
+                .and_then(|inline| inline.get("enabled"))
+                .and_then(Value::as_bool)
+        })
+}
+
+fn codex_mcp_from_table(name: &str, table: &Table) -> CodexMcpServer {
+    CodexMcpServer {
+        name: name.to_string(),
+        transport_type: table_string(table, "type"),
+        command: table_string(table, "command"),
+        args: table_string_array(table, "args"),
+        env: table.get("env").map(env_from_item).unwrap_or_default(),
+        url: table_string(table, "url"),
+        enabled: table_bool(table, "enabled"),
+    }
+}
+
+fn server_to_table(server: &CodexMcpServer) -> Table {
+    let mut table = Table::new();
+    if let Some(transport_type) = &server.transport_type {
+        if !transport_type.trim().is_empty() {
+            table["type"] = value(transport_type.clone());
+        }
+    }
+    if let Some(command) = &server.command {
+        if !command.trim().is_empty() {
+            table["command"] = value(command.clone());
+        }
+    }
+    if !server.args.is_empty() {
+        let mut args = Array::new();
+        for arg in &server.args {
+            args.push(arg.clone());
+        }
+        args.fmt();
+        table["args"] = Item::Value(Value::Array(args));
+    }
+    if !server.env.is_empty() {
+        let mut env = Table::new();
+        for (key, value_text) in &server.env {
+            env[key] = value(value_text.clone());
+        }
+        table["env"] = Item::Table(env);
+    }
+    if let Some(url) = &server.url {
+        if !url.trim().is_empty() {
+            table["url"] = value(url.clone());
+        }
+    }
+    table["enabled"] = value(server.enabled.unwrap_or(true));
+    table
+}
+
+#[tauri::command]
+pub async fn read_codex_plugins(path: String) -> Result<Vec<CodexPlugin>, String> {
+    let text = match tokio::fs::read_to_string(&path).await {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err.to_string()),
+    };
+    let doc = parse_toml_doc(&text)?;
+    let Some(plugins) = doc.get("plugins") else {
+        return Ok(Vec::new());
+    };
+
+    let mut out = Vec::new();
+    if let Some(table) = plugins.as_table() {
+        for (name, item) in table.iter() {
+            out.push(CodexPlugin {
+                name: name.to_string(),
+                enabled: plugin_enabled_from_item(item),
+            });
+        }
+    } else if let Some(inline) = plugins.as_value().and_then(Value::as_inline_table) {
+        for (name, value) in inline.iter() {
+            let enabled = value
+                .as_inline_table()
+                .and_then(|table| table.get("enabled"))
+                .and_then(Value::as_bool);
+            out.push(CodexPlugin {
+                name: name.to_string(),
+                enabled,
+            });
+        }
+    }
+
+    Ok(out)
+}
+
+#[tauri::command]
+pub async fn write_codex_plugin(path: String, plugin: CodexPlugin) -> Result<(), String> {
+    let text = match tokio::fs::read_to_string(&path).await {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(err) => return Err(err.to_string()),
+    };
+    let mut doc = parse_toml_doc(&text)?;
+    if !doc["plugins"].is_table() {
+        doc["plugins"] = Item::Table(Table::new());
+    }
+    let plugins = doc["plugins"]
+        .as_table_mut()
+        .ok_or_else(|| "plugins is not a table".to_string())?;
+    let mut table = Table::new();
+    table["enabled"] = value(plugin.enabled.unwrap_or(true));
+    plugins.insert(&plugin.name, Item::Table(table));
+    if let Some(parent) = Path::new(&path).parent() {
+        tokio::fs::create_dir_all(parent).await.map_err(to_err)?;
+    }
+    tokio::fs::write(&path, render_toml_doc(&text, &doc))
+        .await
+        .map_err(to_err)
+}
+
+#[tauri::command]
+pub async fn delete_codex_plugin(path: String, name: String) -> Result<(), String> {
+    let text = match tokio::fs::read_to_string(&path).await {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err.to_string()),
+    };
+    let mut doc = parse_toml_doc(&text)?;
+    if let Some(plugins) = doc.get_mut("plugins").and_then(Item::as_table_mut) {
+        plugins.remove(&name);
+    }
+    tokio::fs::write(&path, render_toml_doc(&text, &doc))
+        .await
+        .map_err(to_err)
+}
+
+#[tauri::command]
+pub async fn read_codex_mcp_servers(path: String) -> Result<Vec<CodexMcpServer>, String> {
+    let text = match tokio::fs::read_to_string(&path).await {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err.to_string()),
+    };
+    let doc = parse_toml_doc(&text)?;
+    let Some(servers) = doc.get("mcp_servers").and_then(Item::as_table) else {
+        return Ok(Vec::new());
+    };
+    Ok(servers
+        .iter()
+        .filter_map(|(name, item)| item.as_table().map(|t| codex_mcp_from_table(name, t)))
+        .collect())
+}
+
+#[tauri::command]
+pub async fn write_codex_mcp_server(
+    path: String,
+    server: CodexMcpServer,
+) -> Result<(), String> {
+    let text = match tokio::fs::read_to_string(&path).await {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(err) => return Err(err.to_string()),
+    };
+    let mut doc = parse_toml_doc(&text)?;
+    let servers = doc["mcp_servers"].or_insert(Item::Table(Table::new()));
+    let servers = servers
+        .as_table_mut()
+        .ok_or_else(|| "mcp_servers is not a table".to_string())?;
+    servers.insert(&server.name, Item::Table(server_to_table(&server)));
+    if let Some(parent) = Path::new(&path).parent() {
+        tokio::fs::create_dir_all(parent).await.map_err(to_err)?;
+    }
+    tokio::fs::write(&path, render_toml_doc(&text, &doc))
+        .await
+        .map_err(to_err)
+}
+
+#[tauri::command]
+pub async fn delete_codex_mcp_server(path: String, name: String) -> Result<(), String> {
+    let text = match tokio::fs::read_to_string(&path).await {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err.to_string()),
+    };
+    let mut doc = parse_toml_doc(&text)?;
+    if let Some(servers) = doc.get_mut("mcp_servers").and_then(Item::as_table_mut) {
+        servers.remove(&name);
+    }
+    tokio::fs::write(&path, render_toml_doc(&text, &doc))
+        .await
+        .map_err(to_err)
 }
 
 #[tauri::command]

@@ -7,10 +7,12 @@ import { Hook } from './hook'
 import { McpServer } from './mcp'
 import { Plugin } from './plugin'
 import { Marketplace } from './marketplace'
+import { CodexConfig } from './codexConfig'
+import { CodexUsage } from './codexUsage'
 import { ClaudeMd } from './claudemd'
 import { Memory } from './memory'
 import { Conversation } from './conversation'
-import type { Kind } from './core'
+import type { Kind, ProviderId } from './core'
 
 export * from './core'
 export * from './schema'
@@ -23,6 +25,8 @@ export * from './hook'
 export * from './mcp'
 export * from './plugin'
 export * from './marketplace'
+export * from './codexConfig'
+export * from './codexUsage'
 export * from './claudemd'
 export * from './memory'
 export * from './conversation'
@@ -43,9 +47,40 @@ export interface KindSpec<T> {
   allowScopeMove?: boolean
   /** Suppress the "+ New" button and palette create entries. Useful when entities are managed externally. */
   noCreate?: boolean
+  /** Providers this kind is available for. Defaults to Claude while migration is incremental. */
+  providers?: ProviderId[]
   idOf: (value: T) => string
   nameOf: (value: T) => string
   searchText: (value: T) => string
+}
+
+export const codexConfigSpec: KindSpec<CodexConfig> = {
+  kind: 'codexConfig',
+  label: 'Codex Config',
+  pluralLabel: 'Codex Config',
+  schema: CodexConfig,
+  validScopes: ['user', 'project'],
+  providers: ['codex'],
+  noCreate: true,
+  readOnly: true,
+  idOf: (v) => v.name,
+  nameOf: (v) => v.name,
+  searchText: (v) => `${v.name} ${v.body}`.toLowerCase(),
+}
+
+export const codexUsageSpec: KindSpec<CodexUsage> = {
+  kind: 'codexUsage',
+  label: 'Codex Usage',
+  pluralLabel: 'Usage',
+  schema: CodexUsage,
+  validScopes: ['user', 'project'],
+  providers: ['codex'],
+  noCreate: true,
+  readOnly: true,
+  idOf: (v) => v.name,
+  nameOf: (v) => v.name,
+  searchText: (v) =>
+    `${v.name} ${v.sessionsPath} ${v.sessionsScanned} ${v.tokenEventsScanned}`.toLowerCase(),
 }
 
 export const agentSpec: KindSpec<Agent> = {
@@ -76,6 +111,7 @@ export const skillSpec: KindSpec<Skill> = {
   pluralLabel: 'Skills',
   schema: Skill,
   validScopes: ['user', 'project'],
+  providers: ['claude', 'codex'],
   idOf: (v) => v.name,
   nameOf: (v) => v.name,
   searchText: (v) => `${v.name} ${v.description} ${v.body}`.toLowerCase(),
@@ -87,6 +123,7 @@ export const ruleSpec: KindSpec<Rule> = {
   pluralLabel: 'Rules',
   schema: Rule,
   validScopes: ['user', 'project'],
+  providers: ['claude', 'codex'],
   idOf: (v) => (v.path ? `${v.path}/${v.name}` : v.name),
   nameOf: (v) => (v.path ? `${v.path}/${v.name}` : v.name),
   searchText: (v) => `${v.name} ${v.path} ${v.description} ${v.body}`.toLowerCase(),
@@ -110,6 +147,7 @@ export const mcpSpec: KindSpec<McpServer> = {
   pluralLabel: 'MCP Servers',
   schema: McpServer,
   validScopes: ['user', 'project'],
+  providers: ['claude', 'codex'],
   idOf: (v) => v.name,
   nameOf: (v) => v.name,
   searchText: (v) =>
@@ -122,6 +160,7 @@ export const pluginSpec: KindSpec<Plugin> = {
   pluralLabel: 'Plugins',
   schema: Plugin,
   validScopes: ['user'],
+  providers: ['claude', 'codex'],
   noCreate: true,
   idOf: (v) => `${v.name}@${v.marketplace}`,
   nameOf: (v) => `${v.name}@${v.marketplace}`,
@@ -169,6 +208,7 @@ export const conversationSpec: KindSpec<Conversation> = {
   pluralLabel: 'Conversations',
   schema: Conversation,
   validScopes: ['user', 'project'],
+  providers: ['claude', 'codex'],
   targetableScopes: ['project'],
   readOnly: true,
   allowScopeMove: true,
@@ -178,6 +218,8 @@ export const conversationSpec: KindSpec<Conversation> = {
 }
 
 export const kindSpecs: Record<Kind, KindSpec<any>> = {
+  codexConfig: codexConfigSpec,
+  codexUsage: codexUsageSpec,
   claudemd: claudemdSpec,
   memory: memorySpec,
   agent: agentSpec,
@@ -192,6 +234,8 @@ export const kindSpecs: Record<Kind, KindSpec<any>> = {
 }
 
 export const allKinds: Kind[] = [
+  'codexConfig',
+  'codexUsage',
   'claudemd',
   'memory',
   'agent',
@@ -205,11 +249,23 @@ export const allKinds: Kind[] = [
   'conversation',
 ]
 
-export const kindSupportsScope = (kind: Kind, scope: { type: ScopeType }): boolean =>
+export const kindSupportsProvider = (
+  kind: Kind,
+  provider: ProviderId = 'claude',
+): boolean => (kindSpecs[kind].providers ?? ['claude']).includes(provider)
+
+export const kindSupportsScope = (
+  kind: Kind,
+  scope: { type: ScopeType },
+  provider: ProviderId = 'claude',
+): boolean =>
+  kindSupportsProvider(kind, provider) &&
   kindSpecs[kind].validScopes.includes(scope.type)
 
 export const kindTargetableScopes = (kind: Kind): readonly ScopeType[] =>
   kindSpecs[kind].targetableScopes ?? kindSpecs[kind].validScopes
 
-export const allKindsForScope = (scope: { type: ScopeType }): Kind[] =>
-  allKinds.filter((k) => kindSupportsScope(k, scope))
+export const allKindsForScope = (
+  scope: { type: ScopeType },
+  provider: ProviderId = 'claude',
+): Kind[] => allKinds.filter((k) => kindSupportsScope(k, scope, provider))

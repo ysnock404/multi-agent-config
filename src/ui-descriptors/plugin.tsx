@@ -113,6 +113,13 @@ const openRepo = async (url: string) => {
 /** First available URL to show as "the repository" — repository > homepage. */
 const repoUrl = (v: Plugin): string | null => v.repository ?? v.homepage ?? null
 
+const isCodexPlugin = (entity: Entity<Plugin>): boolean =>
+  entity.id.startsWith('plugin:codex:') ||
+  (typeof entity.value.source === 'object' &&
+    entity.value.source !== null &&
+    typeof (entity.value.source as Record<string, unknown>).config === 'string' &&
+    String((entity.value.source as Record<string, unknown>).config).includes('/.codex/'))
+
 /**
  * Subscribes to `settings.markedPlugins` so the list indicator updates
  * reactively when the user marks/unmarks via the context menu or header.
@@ -184,6 +191,18 @@ export const pluginDescriptor: UiDescriptor<Plugin> = {
 
     const items: ContextMenuItem[] = []
 
+    if (isCodexPlugin(entity)) {
+      const enabled = entity.value.enabled
+      const enablePending = pending.has(enableOpKey(id))
+      items.push({
+        label: enabled ? 'Disable' : 'Enable',
+        disabled: enablePending,
+        onSelect: () => doToggleEnabled(entity),
+      })
+      if (repo) items.push({ label: 'View Repository', onSelect: () => openRepo(repo) })
+      return items
+    }
+
     if (isInstalled(entity.value)) {
       const enabled = entity.value.enabled
       const enablePending = pending.has(enableOpKey(id))
@@ -237,6 +256,20 @@ export const pluginDescriptor: UiDescriptor<Plugin> = {
     const marked = state.settings.markedPlugins.includes(id)
 
     const items: ContextMenuItem[] = []
+
+    if (isCodexPlugin(entity)) {
+      const enabled = entity.value.enabled
+      const enablePending = pending.has(enableOpKey(id))
+      items.push({
+        label: 'Enabled',
+        active: enabled,
+        disabled: enablePending,
+        pending: enablePending,
+        onSelect: () => doToggleEnabled(entity),
+      })
+      if (repo) items.push({ label: 'Repository', onSelect: () => openRepo(repo) })
+      return items
+    }
 
     if (isInstalled(entity.value)) {
       const enabled = entity.value.enabled

@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import {
   fs,
   readByKind,
-  readConversations,
+  readProviderConversations,
   enrichConversation,
   writeEntity as adapterWrite,
   createEntity as adapterCreate,
@@ -31,13 +31,13 @@ import {
   invalidatePath,
 } from '@/registry'
 import {
-  allKinds,
   allKindsForScope,
   kindSupportsScope,
   defaultSettings,
   type AnyEntity,
   type Entity,
   type Kind,
+  type ProviderId,
   type Project,
   type Scope,
   type Settings,
@@ -48,6 +48,8 @@ import { buildReferenceGraph, entityExistsAt, type Reference } from '@/engine'
 import { confirm } from '@/ui-primitives'
 
 interface EntitiesByKind {
+  codexConfig: Entity<any>[]
+  codexUsage: Entity<any>[]
   claudemd: Entity<any>[]
   memory: Entity<any>[]
   agent: Entity<any>[]
@@ -62,6 +64,8 @@ interface EntitiesByKind {
 }
 
 const emptyBuckets = (): EntitiesByKind => ({
+  codexConfig: [],
+  codexUsage: [],
   claudemd: [],
   memory: [],
   agent: [],
@@ -77,6 +81,7 @@ const emptyBuckets = (): EntitiesByKind => ({
 
 interface State {
   home: string
+  activeProvider: ProviderId
   ready: boolean
   projects: Project[]
   scope: Scope
@@ -107,6 +112,7 @@ interface State {
 interface Actions {
   bootstrap: () => Promise<void>
   refreshProjects: () => Promise<void>
+  setProvider: (provider: ProviderId) => void
   setScope: (scope: Scope) => void
   setKind: (kind: Kind) => void
   setSelected: (id: string | null) => void
@@ -141,8 +147,11 @@ type Store = State & Actions
 
 const USER_SCOPE: Scope = { type: 'user' }
 
-const selectionKey = (scope: Scope, kind: Kind): string =>
-  `${scopeKey(scope)}::${kind}`
+const selectionKey = (
+  provider: ProviderId,
+  scope: Scope,
+  kind: Kind,
+): string => `${provider}::${scopeKey(scope)}::${kind}`
 
 const resolveContext = (s: State): { loc: Location; home: string } | null => {
   const loc = resolveLocation(s.scope, s.home, s.projects)
@@ -170,6 +179,7 @@ const confirmIfCollides = async (
 
 const resolveSelection = (
   buckets: EntitiesByKind,
+  provider: ProviderId,
   scope: Scope,
   kind: Kind,
   selections: Record<string, string>,
@@ -177,7 +187,7 @@ const resolveSelection = (
 ): string | null => {
   const list = buckets[kind]
   if (currentId && list.find((e) => e.id === currentId)) return currentId
-  const remembered = selections[selectionKey(scope, kind)]
+  const remembered = selections[selectionKey(provider, scope, kind)]
   if (remembered && list.find((e) => e.id === remembered)) return remembered
   return list[0]?.id ?? null
 }
@@ -277,11 +287,18 @@ const refreshKinds = async (kinds: Set<Kind>): Promise<void> => {
     Array.from(kinds).map(async (k) => {
       try {
         if (k === 'conversation') {
-          const { entities, jobs } = await readConversations(ctx.loc, ctx.home)
+          const { entities, jobs } = await readProviderConversations(
+            ctx.loc,
+            ctx.home,
+            state.activeProvider,
+          )
           enrichJobs = jobs
           return [k, entities] as const
         }
-        return [k, await readByKind(k, ctx.loc, ctx.home)] as const
+        return [
+          k,
+          await readByKind(k, ctx.loc, ctx.home, state.activeProvider),
+        ] as const
       } catch {
         return null
       }
@@ -298,6 +315,7 @@ const refreshKinds = async (kinds: Set<Kind>): Promise<void> => {
     }
     const selectedId = resolveSelection(
       entities,
+      s.activeProvider,
       s.scope,
       s.kind,
       s.selections,
@@ -331,7 +349,9 @@ const flushPendingRefresh = async (): Promise<void> => {
   if (!ctx) return
   const kinds = new Set<Kind>()
   for (const p of paths) {
-    for (const k of kindsForPath(p, ctx.loc, ctx.home)) kinds.add(k)
+    for (const k of kindsForPath(p, ctx.loc, ctx.home, state.activeProvider)) {
+      kinds.add(k)
+    }
   }
   if (kinds.size === 0) return
   await refreshKinds(kinds)
@@ -345,12 +365,14 @@ const scheduleUiSave = (state: State) => {
       selections: state.selections,
       lastScopeKey: scopeKey(state.scope),
       lastKind: state.kind,
+      lastProvider: state.activeProvider,
     })
   }, 250)
 }
 
 export const useStore = create<Store>((set, get) => ({
   home: '',
+  activeProvider: 'claude',
   ready: false,
   projects: [],
   scope: USER_SCOPE,
@@ -378,15 +400,26 @@ export const useStore = create<Store>((set, get) => ({
       const ui = await loadUiState(home)
       const settings = await loadSettings(home)
       set({ settings })
+      const restoredProvider = ui.lastProvider ?? 'claude'
       const restoredScope =
         (ui.lastScopeKey && scopeFromKey(ui.lastScopeKey)) || USER_SCOPE
       const rawKind = (ui.lastKind as Kind) ?? 'claudemd'
-      const restoredKind = kindSupportsScope(rawKind, restoredScope)
+      const restoredKind = kindSupportsScope(rawKind, restoredScope, restoredProvider)
         ? rawKind
-        : (allKindsForScope(restoredScope)[0] ?? 'claudemd')
-      set({ scope: restoredScope, kind: restoredKind, selections: ui.selections })
+        : (allKindsForScope(restoredScope, restoredProvider)[0] ?? 'claudemd')
+      set({
+        activeProvider: restoredProvider,
+        scope: restoredScope,
+        kind: restoredKind,
+        selections: ui.selections,
+      })
       await get().reload()
-      const targets = watchTargetsFor(get().scope, home, get().projects)
+      const targets = watchTargetsFor(
+        get().scope,
+        home,
+        get().projects,
+        get().activeProvider,
+      )
       await fs.watchPaths(targets)
       await fs.onChange((ev) => {
         // Caches are path-keyed and cheap to invalidate — do it unconditionally
@@ -416,34 +449,69 @@ export const useStore = create<Store>((set, get) => ({
     set({ projects })
   },
 
+  setProvider: (provider) => {
+    if (provider === get().activeProvider) return
+    set((s) => {
+      const kind = kindSupportsScope(s.kind, s.scope, provider)
+        ? s.kind
+        : (allKindsForScope(s.scope, provider)[0] ?? s.kind)
+      return {
+        activeProvider: provider,
+        kind,
+        selectedId: null,
+        entities: emptyBuckets(),
+        refs: [],
+        search: '',
+        loadingKinds: new Set<Kind>(allKindsForScope(s.scope, provider)),
+      }
+    })
+    scheduleUiSave(get())
+    void (async () => {
+      await get().reload()
+      const targets = watchTargetsFor(
+        get().scope,
+        get().home,
+        get().projects,
+        provider,
+      )
+      await fs.watchPaths(targets)
+    })()
+  },
+
   setScope: (scope) => {
     if (scopeEq(scope, get().scope)) return
     set((s) => {
-      const kind = kindSupportsScope(s.kind, scope)
+      const kind = kindSupportsScope(s.kind, scope, s.activeProvider)
         ? s.kind
-        : (allKindsForScope(scope)[0] ?? s.kind)
+        : (allKindsForScope(scope, s.activeProvider)[0] ?? s.kind)
       return {
         scope,
         kind,
         selectedId: null,
         entities: emptyBuckets(),
         refs: [],
-        loadingKinds: new Set<Kind>(allKinds),
+        loadingKinds: new Set<Kind>(allKindsForScope(scope, s.activeProvider)),
       }
     })
     scheduleUiSave(get())
     void (async () => {
       await get().reload()
-      const targets = watchTargetsFor(scope, get().home, get().projects)
+      const targets = watchTargetsFor(
+        scope,
+        get().home,
+        get().projects,
+        get().activeProvider,
+      )
       await fs.watchPaths(targets)
     })()
   },
 
   setKind: (kind) => {
     set((s) => {
-      if (!kindSupportsScope(kind, s.scope)) return {}
+      if (!kindSupportsScope(kind, s.scope, s.activeProvider)) return {}
       const selected = resolveSelection(
         s.entities,
+        s.activeProvider,
         s.scope,
         kind,
         s.selections,
@@ -457,7 +525,10 @@ export const useStore = create<Store>((set, get) => ({
   setSelected: (id) => {
     set((s) => {
       if (!id) return { selectedId: null }
-      const next = { ...s.selections, [selectionKey(s.scope, s.kind)]: id }
+      const next = {
+        ...s.selections,
+        [selectionKey(s.activeProvider, s.scope, s.kind)]: id,
+      }
       return { selectedId: id, selections: next }
     })
     scheduleUiSave(get())
@@ -479,8 +550,9 @@ export const useStore = create<Store>((set, get) => ({
     }
     const reloadScope = state.scope
     const stillCurrent = () => scopeEq(get().scope, reloadScope)
+    const activeKinds = allKindsForScope(state.scope, state.activeProvider)
 
-    set({ loadingKinds: new Set<Kind>(allKinds) })
+    set({ loadingKinds: new Set<Kind>(activeKinds) })
 
     const commitKind = (k: Kind, list: Entity<any>[]) => {
       set((s) => {
@@ -490,6 +562,7 @@ export const useStore = create<Store>((set, get) => ({
           loadingKinds: withoutKind(s.loadingKinds, k),
           selectedId: resolveSelection(
             entities,
+            s.activeProvider,
             s.scope,
             s.kind,
             s.selections,
@@ -513,16 +586,20 @@ export const useStore = create<Store>((set, get) => ({
 
     let enrichJobs: ConversationEnrichJob[] = []
 
-    const tasks = allKinds.map(async (k) => {
+    const tasks = activeKinds.map(async (k) => {
       try {
         if (k === 'conversation') {
-          const { entities, jobs } = await readConversations(ctx.loc, ctx.home)
+          const { entities, jobs } = await readProviderConversations(
+            ctx.loc,
+            ctx.home,
+            state.activeProvider,
+          )
           if (!stillCurrent()) return
           enrichJobs = jobs
           commitKind('conversation', entities)
           return
         }
-        const list = await readByKind(k, ctx.loc, ctx.home)
+        const list = await readByKind(k, ctx.loc, ctx.home, state.activeProvider)
         if (!stillCurrent()) return
         commitKind(k, list)
       } catch (e) {
@@ -573,7 +650,11 @@ export const useStore = create<Store>((set, get) => ({
             (e: Entity<any>) => e.id === entity.id,
           ) as Entity<any> | undefined
           const value = current?.value ?? next
-          const writeCtx: WriteContext = { loc: ctx.loc, home: ctx.home }
+          const writeCtx: WriteContext = {
+            loc: ctx.loc,
+            home: ctx.home,
+            provider: get().activeProvider,
+          }
           await adapterWrite(writeCtx, entity, value)
           // Clear `dirty` only if no further edit landed while we were writing.
           // If `current.value` is still what we just wrote, the user has stopped
@@ -600,7 +681,11 @@ export const useStore = create<Store>((set, get) => ({
     const ctx = resolveContext(get())
     if (!ctx) return
     try {
-      await adapterCreate({ loc: ctx.loc, home: ctx.home }, kind, value)
+      await adapterCreate(
+        { loc: ctx.loc, home: ctx.home, provider: get().activeProvider },
+        kind,
+        value,
+      )
       await refreshKinds(new Set([kind]))
       set({ kind })
     } catch (e) {
@@ -612,7 +697,10 @@ export const useStore = create<Store>((set, get) => ({
     const ctx = resolveContext(get())
     if (!ctx) return
     try {
-      await adapterDelete({ loc: ctx.loc, home: ctx.home }, entity)
+      await adapterDelete(
+        { loc: ctx.loc, home: ctx.home, provider: get().activeProvider },
+        entity,
+      )
       if (get().selectedId === entity.id) set({ selectedId: null })
       await refreshKinds(new Set([entity.kind]))
     } catch (e) {
@@ -624,7 +712,7 @@ export const useStore = create<Store>((set, get) => ({
     const state = get()
     const targetLoc = resolveLocation(target, state.home, state.projects)
     if (!targetLoc) return
-    const ctx = { loc: targetLoc, home: state.home }
+    const ctx = { loc: targetLoc, home: state.home, provider: state.activeProvider }
     if (!(await confirmIfCollides(ctx, entity.kind, entity.value, 'copy'))) return
     try {
       await adapterCreate(ctx, entity.kind, entity.value)
@@ -637,7 +725,7 @@ export const useStore = create<Store>((set, get) => ({
     const state = get()
     const targetLoc = resolveLocation(target, state.home, state.projects)
     if (!targetLoc) return
-    const ctx = { loc: targetLoc, home: state.home }
+    const ctx = { loc: targetLoc, home: state.home, provider: state.activeProvider }
     if (!(await confirmIfCollides(ctx, entity.kind, entity.value, 'move'))) return
     try {
       await adapterCreate(ctx, entity.kind, entity.value)
@@ -652,7 +740,7 @@ export const useStore = create<Store>((set, get) => ({
     const state = get()
     const targetLoc = resolveLocation(target, state.home, state.projects)
     if (!targetLoc) return
-    const ctx = { loc: targetLoc, home: state.home }
+    const ctx = { loc: targetLoc, home: state.home, provider: state.activeProvider }
     if (!(await confirmIfCollides(ctx, kind, value, 'create'))) return
     try {
       await adapterCreate(ctx, kind, value)
@@ -692,7 +780,22 @@ export const useStore = create<Store>((set, get) => ({
   saveEntity: async (entity, next) => {
     const ctx = resolveContext(get())
     if (!ctx) throw new Error('No location for scope')
-    await adapterWrite({ loc: ctx.loc, home: ctx.home }, entity, next)
+    await adapterWrite(
+      { loc: ctx.loc, home: ctx.home, provider: get().activeProvider },
+      entity,
+      next,
+    )
+    set((s) => {
+      const list = (s.entities as any)[entity.kind] as Entity<any>[]
+      return {
+        entities: {
+          ...s.entities,
+          [entity.kind]: list.map((e) =>
+            e.id === entity.id ? { ...e, value: next, origin: next, dirty: false } : e,
+          ),
+        },
+      }
+    })
   },
 
   runOp: async (key, fn) => {

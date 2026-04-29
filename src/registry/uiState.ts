@@ -1,10 +1,11 @@
 import { fs, join, readJsonOrNull } from '@/adapters'
-import type { Scope } from '@/ontology'
+import type { ProviderId, Scope } from '@/ontology'
 
 export interface UiState {
   selections: Record<string, string>
   lastScopeKey?: string
   lastKind?: string
+  lastProvider?: ProviderId
 }
 
 const uiStatePath = (home: string): string =>
@@ -16,6 +17,7 @@ export const loadUiState = async (home: string): Promise<UiState> => {
     selections: loaded?.selections ?? {},
     lastScopeKey: loaded?.lastScopeKey,
     lastKind: loaded?.lastKind,
+    lastProvider: loaded?.lastProvider,
   }
 }
 

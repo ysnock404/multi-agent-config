@@ -3,15 +3,37 @@ import type { Location } from './paths'
 import { readAgents, writeAgent, deleteAgent } from './agentAdapter'
 import { readCommands, writeCommand, deleteCommand } from './commandAdapter'
 import { readSkills, writeSkill, deleteSkill } from './skillAdapter'
+import {
+  readCodexSkills,
+  writeCodexSkill,
+  deleteCodexSkill,
+} from './codexSkillAdapter'
 import { readRules, writeRule, deleteRule } from './ruleAdapter'
+import {
+  readCodexRules,
+  writeCodexRule,
+  deleteCodexRule,
+} from './codexRuleAdapter'
 import { readHooks, writeHook, deleteHook } from './hookAdapter'
 import { readMcpServers, writeMcpServer, deleteMcpServer } from './mcpAdapter'
+import {
+  readCodexMcpServers,
+  writeCodexMcpServer,
+  deleteCodexMcpServer,
+} from './codexMcpAdapter'
 import { readPlugins, writePlugin, deletePlugin } from './pluginAdapter'
+import {
+  readCodexPlugins,
+  writeCodexPlugin,
+  deleteCodexPlugin,
+} from './codexPluginAdapter'
 import {
   readMarketplaces,
   writeMarketplace,
   deleteMarketplace,
 } from './marketplaceAdapter'
+import { readCodexConfig, writeCodexConfig } from './codexConfigAdapter'
+import { readCodexUsage } from './codexUsageAdapter'
 import { readClaudeMds, writeClaudeMd, deleteClaudeMd } from './claudemdAdapter'
 import { readMemories, writeMemoryEntry, deleteMemoryEntry } from './memoryAdapter'
 import {
@@ -19,6 +41,7 @@ import {
   writeConversation,
   deleteConversation,
 } from './conversationAdapter'
+import { readCodexConversations } from './codexConversationAdapter'
 
 export * from './fs'
 export * from './paths'
@@ -27,7 +50,23 @@ export * from './frontmatter'
 export * from './conversationAdapter'
 export * from './tokenCounter'
 
-export const readAll = async (loc: Location, home: string): Promise<AnyEntity[]> => {
+export const readAll = async (
+  loc: Location,
+  home: string,
+  provider: 'claude' | 'codex' = 'claude',
+): Promise<AnyEntity[]> => {
+  if (provider === 'codex') {
+    const results = await Promise.all([
+      readCodexConfig(loc),
+      readCodexUsage(loc, home),
+      readCodexMcpServers(loc),
+      readCodexSkills(loc),
+      readCodexRules(loc),
+      readCodexPlugins(loc),
+      readCodexConversations(loc, home).then((r) => r.entities),
+    ])
+    return results.flat() as AnyEntity[]
+  }
   const results = await Promise.all([
     readAgents(loc),
     readCommands(loc),
@@ -48,8 +87,33 @@ export const readByKind = async (
   kind: Kind,
   loc: Location,
   home: string,
+  provider: 'claude' | 'codex' = 'claude',
 ): Promise<AnyEntity[]> => {
+  if (provider === 'codex') {
+    switch (kind) {
+      case 'codexConfig':
+        return readCodexConfig(loc)
+      case 'codexUsage':
+        return readCodexUsage(loc, home)
+      case 'mcp':
+        return readCodexMcpServers(loc)
+      case 'skill':
+        return readCodexSkills(loc)
+      case 'rule':
+        return readCodexRules(loc)
+      case 'plugin':
+        return readCodexPlugins(loc)
+      case 'conversation':
+        return (await readCodexConversations(loc, home)).entities
+      default:
+        return []
+    }
+  }
   switch (kind) {
+    case 'codexConfig':
+      return []
+    case 'codexUsage':
+      return []
     case 'agent':
       return readAgents(loc)
     case 'command':
@@ -75,9 +139,19 @@ export const readByKind = async (
   }
 }
 
+export const readProviderConversations = async (
+  loc: Location,
+  home: string,
+  provider: 'claude' | 'codex' = 'claude',
+) =>
+  provider === 'codex'
+    ? readCodexConversations(loc, home)
+    : readConversations(loc, home)
+
 export interface WriteContext {
   loc: Location
   home: string
+  provider?: 'claude' | 'codex'
 }
 
 export const writeEntity = async (
@@ -85,7 +159,29 @@ export const writeEntity = async (
   entity: Entity<any>,
   nextValue: any,
 ): Promise<void> => {
+  if (ctx.provider === 'codex') {
+    if (entity.kind === 'codexConfig') {
+      await writeCodexConfig(ctx.loc, entity, nextValue)
+    }
+    if (entity.kind === 'plugin') {
+      await writeCodexPlugin(ctx.loc, entity, nextValue)
+    }
+    if (entity.kind === 'mcp') {
+      await writeCodexMcpServer(ctx.loc, entity, nextValue)
+    }
+    if (entity.kind === 'skill') {
+      await writeCodexSkill(ctx.loc, entity, nextValue)
+    }
+    if (entity.kind === 'rule') {
+      await writeCodexRule(ctx.loc, entity, nextValue)
+    }
+    return
+  }
   switch (entity.kind) {
+    case 'codexConfig':
+      return
+    case 'codexUsage':
+      return
     case 'agent':
       await writeAgent(ctx.loc, entity, nextValue)
       return
@@ -126,7 +222,19 @@ export const createEntity = async (
   kind: Kind,
   value: any,
 ): Promise<void> => {
+  if (ctx.provider === 'codex') {
+    if (kind === 'codexConfig') await writeCodexConfig(ctx.loc, null, value)
+    if (kind === 'plugin') await writeCodexPlugin(ctx.loc, null, value)
+    if (kind === 'mcp') await writeCodexMcpServer(ctx.loc, null, value)
+    if (kind === 'skill') await writeCodexSkill(ctx.loc, null, value)
+    if (kind === 'rule') await writeCodexRule(ctx.loc, null, value)
+    return
+  }
   switch (kind) {
+    case 'codexConfig':
+      return
+    case 'codexUsage':
+      return
     case 'agent':
       await writeAgent(ctx.loc, null, value)
       return
@@ -167,7 +275,18 @@ export const deleteEntity = async (
   ctx: WriteContext,
   entity: Entity<any>,
 ): Promise<void> => {
+  if (ctx.provider === 'codex') {
+    if (entity.kind === 'mcp') await deleteCodexMcpServer(ctx.loc, entity)
+    if (entity.kind === 'skill') await deleteCodexSkill(ctx.loc, entity)
+    if (entity.kind === 'rule') await deleteCodexRule(ctx.loc, entity)
+    if (entity.kind === 'plugin') await deleteCodexPlugin(ctx.loc, entity)
+    return
+  }
   switch (entity.kind) {
+    case 'codexConfig':
+      return
+    case 'codexUsage':
+      return
     case 'agent':
       await deleteAgent(ctx.loc, entity)
       return

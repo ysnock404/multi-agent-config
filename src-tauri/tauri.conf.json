@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Claude Code Manager",
+        "title": "ccm",
         "width": 1400,
         "height": 900,
         "minWidth": 900,
@@ -27,7 +27,7 @@
   "bundle": {
     "active": true,
     "targets": "all",
-    "createUpdaterArtifacts": true,
+    "createUpdaterArtifacts": false,
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -39,7 +39,7 @@
   "plugins": {
     "updater": {
       "endpoints": [
-        "https://github.com/dustinlacewell/claude-config-manager/releases/latest/download/latest.json"
+        "https://github.com/ysnock404/multi-agent-config/releases/latest/download/latest.json"
       ],
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDdCREQ3OTcwN0M3RTY2OUYKUldTZlpuNThjSG5kZTJyVHFVS2VLVUdlQkZzM0F4d1FONzc3dS9PRDNYc0RQOTZHSDBZRmZOd2wK"
     }

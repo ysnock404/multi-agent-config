@@ -247,12 +247,170 @@ const extractResultText = (c: any): string => {
   return ''
 }
 
+const isCodexSessionFile = (filePath: string): boolean =>
+  filePath.replace(/\\/g, '/').includes('/.codex/sessions/')
+
+const codexTextBlocks = (content: any): string[] => {
+  if (typeof content === 'string') return content.trim() ? [content] : []
+  if (!Array.isArray(content)) {
+    const text = content?.text ?? content?.content ?? content?.value
+    return typeof text === 'string' && text.trim() ? [text] : []
+  }
+  return content
+    .map((item) => {
+      if (typeof item === 'string') return item
+      if (!item || typeof item !== 'object') return ''
+      return item.text ?? item.content ?? item.value ?? ''
+    })
+    .filter((text): text is string => typeof text === 'string' && text.trim().length > 0)
+}
+
+const codexPayloadTextBlocks = (payload: any): string[] => {
+  if (!payload) return []
+  if (payload.content !== undefined) return codexTextBlocks(payload.content)
+  if (payload.message !== undefined) {
+    if (typeof payload.message === 'string') return codexTextBlocks(payload.message)
+    if (payload.message?.content !== undefined) return codexTextBlocks(payload.message.content)
+    if (payload.message?.text !== undefined) return codexTextBlocks(payload.message.text)
+  }
+  if (payload.text !== undefined) return codexTextBlocks(payload.text)
+  return []
+}
+
+const parseCodexInput = (value: any): Record<string, any> => {
+  if (typeof value === 'string') {
+    try {
+      const parsed = JSON.parse(value)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed
+    } catch {}
+    return { input: value }
+  }
+  if (value && typeof value === 'object' && !Array.isArray(value)) return value
+  return {}
+}
+
+const codexToolUsesFromContent = (content: any): ToolUse[] => {
+  if (!Array.isArray(content)) return []
+  return content
+    .filter((item) => item && typeof item === 'object')
+    .filter((item) => {
+      const type = String(item.type ?? '').toLowerCase()
+      return type.includes('tool_call') || type === 'function_call' || !!item.tool_name
+    })
+    .map((item, index) => ({
+      id: String(item.id ?? item.call_id ?? item.tool_call_id ?? `tool:${index}`),
+      name: String(item.name ?? item.tool_name ?? item.tool ?? 'tool'),
+      input: parseCodexInput(item.input ?? item.arguments ?? {}),
+    }))
+}
+
+const codexResultText = (value: any): string => {
+  if (typeof value === 'string') return value
+  if (Array.isArray(value)) return codexTextBlocks(value).join('\n')
+  if (value && typeof value === 'object') {
+    if (typeof value.output === 'string') return value.output
+    if (typeof value.content === 'string') return value.content
+    if (value.content !== undefined) return codexTextBlocks(value.content).join('\n')
+    return JSON.stringify(value, null, 2)
+  }
+  return value == null ? '' : String(value)
+}
+
+const parseCodexMessagesUncached = async (filePath: string): Promise<ParsedMessage[]> => {
+  const raw = await fs.readText(filePath)
+  const lines = raw.split('\n').filter(Boolean)
+  const messages: ParsedMessage[] = []
+
+  for (const line of lines) {
+    try {
+      const obj = JSON.parse(line)
+      const timestamp = obj.timestamp ?? ''
+
+      if (obj.type === 'response_item') {
+        const payload = obj.payload ?? {}
+        if (payload.type === 'message') {
+          const role = payload.role === 'user' || payload.role === 'assistant'
+            ? payload.role
+            : null
+          if (!role) continue
+          const textBlocks = codexTextBlocks(payload.content)
+            .filter((text) => role !== 'user' || !isSystemInjection(text))
+          if (textBlocks.length > 0) {
+            messages.push({
+              uuid: String(payload.id ?? `${timestamp}:${messages.length}`),
+              role,
+              timestamp,
+              textBlocks,
+              toolUses: [],
+            })
+          }
+          continue
+        }
+        if (payload.type === 'function_call' || payload.type === 'custom_tool_call') {
+          const id = String(payload.call_id ?? payload.id ?? `${timestamp}:${messages.length}`)
+          messages.push({
+            uuid: id,
+            role: 'assistant',
+            timestamp,
+            textBlocks: [],
+            toolUses: [{
+              id,
+              name: String(payload.name ?? payload.type),
+              input: parseCodexInput(payload.arguments ?? payload.input ?? {}),
+            }],
+          })
+          continue
+        }
+      }
+
+      if (obj.type !== 'event_msg') continue
+
+      const payload = obj.payload ?? {}
+      const rawRole = payload.role ?? payload.message?.role
+      const role = rawRole === 'user' || rawRole === 'assistant' ? rawRole : null
+      if (role) {
+        const textBlocks = codexPayloadTextBlocks(payload)
+          .filter((text) => role !== 'user' || !isSystemInjection(text))
+        const content = payload.content ?? payload.message?.content
+        const toolUses = role === 'assistant' ? codexToolUsesFromContent(content) : []
+        if (textBlocks.length > 0 || toolUses.length > 0) {
+          messages.push({
+            uuid: String(payload.id ?? payload.message?.id ?? `${timestamp}:${messages.length}`),
+            role,
+            timestamp,
+            textBlocks,
+            toolUses,
+          })
+        }
+        continue
+      }
+
+      if (payload.type === 'user_message') {
+        const textBlocks = codexPayloadTextBlocks(payload).filter((text) => !isSystemInjection(text))
+        if (textBlocks.length > 0) {
+          messages.push({
+            uuid: String(payload.id ?? `${timestamp}:${messages.length}`),
+            role: 'user',
+            timestamp,
+            textBlocks,
+            toolUses: [],
+          })
+        }
+      }
+    } catch {}
+  }
+
+  return messages
+}
+
 /**
  * Parses messages only — no tool_result strings. Results are loaded lazily
  * via {@link fetchToolResults}. Keeps the message payload small and the
  * cache memory-friendly.
  */
 const parseMessagesUncached = async (filePath: string): Promise<ParsedMessage[]> => {
+  if (isCodexSessionFile(filePath)) return parseCodexMessagesUncached(filePath)
+
   const raw = await fs.readText(filePath)
   const lines = raw.split('\n').filter(Boolean)
 
@@ -319,7 +477,49 @@ export const prefetchConversation = (filePath: string): void => {
   void parseConversationMessages(filePath).catch(() => {})
 }
 
+const loadCodexToolResultsUncached = async (filePath: string): Promise<Map<string, string>> => {
+  const raw = await fs.readText(filePath)
+  const lines = raw.split('\n').filter(Boolean)
+  const results = new Map<string, string>()
+
+  for (const line of lines) {
+    try {
+      const obj = JSON.parse(line)
+      if (obj.type === 'response_item') {
+        const payload = obj.payload ?? {}
+        if (
+          (payload.type === 'function_call_output' ||
+            payload.type === 'custom_tool_call_output') &&
+          payload.call_id
+        ) {
+          results.set(String(payload.call_id), codexResultText(payload.output ?? payload.content))
+        }
+        continue
+      }
+      if (obj.type !== 'event_msg') continue
+      const payload = obj.payload ?? {}
+      if (payload.role === 'tool' && payload.tool_call_id) {
+        results.set(String(payload.tool_call_id), codexResultText(payload.content))
+      }
+      const content = payload.content ?? payload.message?.content
+      if (Array.isArray(content)) {
+        for (const item of content) {
+          const type = String(item?.type ?? '').toLowerCase()
+          const id = item?.tool_use_id ?? item?.tool_call_id ?? item?.call_id
+          if ((type.includes('tool_result') || type.includes('tool_output')) && id) {
+            results.set(String(id), codexResultText(item.content ?? item.output ?? item))
+          }
+        }
+      }
+    } catch {}
+  }
+
+  return results
+}
+
 const loadToolResultsUncached = async (filePath: string): Promise<Map<string, string>> => {
+  if (isCodexSessionFile(filePath)) return loadCodexToolResultsUncached(filePath)
+
   const raw = await fs.readText(filePath)
   const lines = raw.split('\n').filter(Boolean)
   const results = new Map<string, string>()

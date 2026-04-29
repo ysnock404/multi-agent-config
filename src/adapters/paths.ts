@@ -1,4 +1,4 @@
-import type { AnyEntity, Kind, Project, Scope } from '@/ontology'
+import type { AnyEntity, Kind, Project, ProviderId, Scope } from '@/ontology'
 import { claudeProjectEncoding } from '@/ontology'
 import { join } from './fs'
 
@@ -25,6 +25,12 @@ export const displayEntityPath = (
 ): string => {
   const candidates: string[] = []
   const scope = entity.scope
+  if (entity.kind === 'codexConfig') {
+    candidates.push(scope.type === 'user' ? join(home, '.codex') : entity.path)
+  }
+  if (normPath(entity.path).includes('/.codex/')) {
+    candidates.push(join(home, '.codex'))
+  }
   if (scope.type === 'user') {
     candidates.push(join(home, '.claude'))
   } else {
@@ -46,6 +52,11 @@ export const displayEntityPath = (
 }
 
 export const claudeDir = (loc: Location): string => join(loc.root, '.claude')
+export const codexDir = (loc: Location): string => join(loc.root, '.codex')
+export const codexConfigPath = (loc: Location): string =>
+  join(codexDir(loc), 'config.toml')
+export const codexSkillsDir = (loc: Location): string => join(codexDir(loc), 'skills')
+export const codexRulesDir = (loc: Location): string => join(codexDir(loc), 'rules')
 export const settingsPath = (loc: Location): string => join(claudeDir(loc), 'settings.json')
 export const settingsLocalPath = (loc: Location): string =>
   join(claudeDir(loc), 'settings.local.json')
@@ -74,12 +85,28 @@ export const kindsForPath = (
   path: string,
   loc: Location,
   home: string,
+  provider: ProviderId = 'claude',
 ): Set<Kind> => {
   const p = normPath(path)
   const result = new Set<Kind>()
   const under = (prefix: string): boolean => {
     const n = normPath(prefix)
     return p === n || p.startsWith(n + '/')
+  }
+
+  if (provider === 'codex') {
+    if (under(join(home, '.codex', 'sessions'))) {
+      result.add('conversation')
+      result.add('codexUsage')
+    }
+    if (under(join(codexDir(loc), 'skills'))) result.add('skill')
+    if (under(join(codexDir(loc), 'rules'))) result.add('rule')
+    if (p === normPath(codexConfigPath(loc))) {
+      result.add('codexConfig')
+      result.add('mcp')
+      result.add('plugin')
+    }
+    return result
   }
 
   if (under(join(claudeDir(loc), 'agents'))) result.add('agent')

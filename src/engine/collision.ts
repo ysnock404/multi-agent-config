@@ -4,7 +4,9 @@ import { fs, readByKind, type WriteContext } from '@/adapters'
 import { agentTargetPath } from '@/adapters/agentAdapter'
 import { commandTargetPath } from '@/adapters/commandAdapter'
 import { ruleTargetPath } from '@/adapters/ruleAdapter'
+import { codexRuleTargetPath } from '@/adapters/codexRuleAdapter'
 import { skillTargetPath } from '@/adapters/skillAdapter'
+import { codexSkillTargetPath } from '@/adapters/codexSkillAdapter'
 import { claudeMdTargetPath } from '@/adapters/claudemdAdapter'
 import { memoryTargetPath } from '@/adapters/memoryAdapter'
 
@@ -27,6 +29,9 @@ export const entityExistsAt = async (
   value: any,
 ): Promise<CollisionInfo | null> => {
   switch (kind) {
+    case 'codexConfig':
+    case 'codexUsage':
+      return null
     case 'agent': {
       const p = agentTargetPath(ctx.loc, value)
       return (await fs.pathExists(p)) ? { where: p } : null
@@ -36,11 +41,17 @@ export const entityExistsAt = async (
       return (await fs.pathExists(p)) ? { where: p } : null
     }
     case 'rule': {
-      const p = ruleTargetPath(ctx.loc, value)
+      const p =
+        ctx.provider === 'codex'
+          ? codexRuleTargetPath(ctx.loc, value)
+          : ruleTargetPath(ctx.loc, value)
       return (await fs.pathExists(p)) ? { where: p } : null
     }
     case 'skill': {
-      const p = skillTargetPath(ctx.loc, value)
+      const p =
+        ctx.provider === 'codex'
+          ? codexSkillTargetPath(ctx.loc, value)
+          : skillTargetPath(ctx.loc, value)
       return (await fs.pathExists(p)) ? { where: p } : null
     }
     case 'claudemd': {
@@ -53,17 +64,17 @@ export const entityExistsAt = async (
       return (await fs.pathExists(p)) ? { where: p } : null
     }
     case 'mcp': {
-      const existing = await readByKind('mcp', ctx.loc, ctx.home)
+      const existing = await readByKind('mcp', ctx.loc, ctx.home, ctx.provider)
       const hit = existing.find((e) => (e.value as any).name === value.name)
       return hit ? { where: `mcp server "${value.name}"` } : null
     }
     case 'marketplace': {
-      const existing = await readByKind('marketplace', ctx.loc, ctx.home)
+      const existing = await readByKind('marketplace', ctx.loc, ctx.home, ctx.provider)
       const hit = existing.find((e) => (e.value as any).name === value.name)
       return hit ? { where: `marketplace "${value.name}"` } : null
     }
     case 'plugin': {
-      const existing = await readByKind('plugin', ctx.loc, ctx.home)
+      const existing = await readByKind('plugin', ctx.loc, ctx.home, ctx.provider)
       const targetKey = pluginKey(value)
       const hit = existing.find((e) => {
         const v = e.value as any
@@ -76,7 +87,12 @@ export const entityExistsAt = async (
       return hit ? { where: `plugin "${targetKey}@${value.version}"` } : null
     }
     case 'conversation': {
-      const existing = await readByKind('conversation', ctx.loc, ctx.home)
+      const existing = await readByKind(
+        'conversation',
+        ctx.loc,
+        ctx.home,
+        ctx.provider,
+      )
       const hit = existing.find(
         (e) => (e.value as any).sessionId === value.sessionId,
       )

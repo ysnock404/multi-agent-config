@@ -1,4 +1,4 @@
-import { allKindsForScope, type Kind } from '@/ontology'
+import { allKindsForScope, type Kind, type ProviderId } from '@/ontology'
 import { kindSpecs } from '@/ontology'
 import { useStore } from '@/app/store'
 import { cn, openScanDialog, openSettingsDialog, prompt } from '@/ui-primitives'
@@ -8,9 +8,11 @@ import { toast } from 'sonner'
 
 export function Sidebar() {
   const scope = useStore((s) => s.scope)
+  const activeProvider = useStore((s) => s.activeProvider)
   const projects = useStore((s) => s.projects)
   const kind = useStore((s) => s.kind)
   const home = useStore((s) => s.home)
+  const setProvider = useStore((s) => s.setProvider)
   const setScope = useStore((s) => s.setScope)
   const setKind = useStore((s) => s.setKind)
   const addProject = useStore((s) => s.addProject)
@@ -36,6 +38,9 @@ export function Sidebar() {
   return (
     <aside className="w-[260px] shrink-0 border-r border-zinc-800 flex flex-col bg-zinc-950">
       <div className="flex-1 overflow-auto">
+        <div className="px-3 py-3 border-b border-zinc-900">
+          <ProviderToggle value={activeProvider} onChange={setProvider} />
+        </div>
         <div className="px-4 py-2 flex items-center justify-between">
           <div className="text-[11px] uppercase tracking-wide text-zinc-500">Scopes</div>
           <div className="flex items-center gap-1">
@@ -58,7 +63,11 @@ export function Sidebar() {
         <div>
           <ScopeItem
             name="global"
-            path={home ? `${home.replace(/\\/g, '/')}/.claude` : undefined}
+            path={
+              home
+                ? `${home.replace(/\\/g, '/')}/${activeProvider === 'codex' ? '.codex' : '.claude'}`
+                : undefined
+            }
             active={scope.type === 'user'}
             onSelect={() => setScope({ type: 'user' })}
           />
@@ -92,11 +101,39 @@ export function Sidebar() {
             <GearIcon />
           </button>
         </div>
-        {allKindsForScope(scope).map((k) => (
+        {allKindsForScope(scope, activeProvider).map((k) => (
           <KindButton key={k} kind={k} active={kind === k} onClick={() => setKind(k)} />
         ))}
       </div>
     </aside>
+  )
+}
+
+function ProviderToggle({
+  value,
+  onChange,
+}: {
+  value: ProviderId
+  onChange: (provider: ProviderId) => void
+}) {
+  return (
+    <div className="grid grid-cols-2 rounded border border-zinc-800 bg-zinc-950 overflow-hidden">
+      {(['claude', 'codex'] as const).map((provider) => (
+        <button
+          key={provider}
+          type="button"
+          onClick={() => onChange(provider)}
+          className={cn(
+            'px-2 py-1.5 text-xs capitalize transition-colors',
+            value === provider
+              ? 'bg-zinc-800 text-zinc-100'
+              : 'text-zinc-500 hover:text-zinc-200',
+          )}
+        >
+          {provider}
+        </button>
+      ))}
+    </div>
   )
 }
 
@@ -226,4 +263,3 @@ function Spinner() {
     </svg>
   )
 }
-

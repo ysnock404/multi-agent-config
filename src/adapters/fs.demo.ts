@@ -36,6 +36,21 @@ export interface ProjectHit {
   has_claude_dir: boolean
 }
 
+export interface CodexMcpServerShape {
+  name: string
+  type?: string
+  command?: string
+  args?: string[]
+  env?: Record<string, string>
+  url?: string
+  enabled?: boolean
+}
+
+export interface CodexPluginShape {
+  name: string
+  enabled?: boolean
+}
+
 // ── VFS primitives ──────────────────────────────────────────────────────
 
 interface VFile {
@@ -147,6 +162,24 @@ export const fs = {
   writeJson: async (path: string, value: unknown): Promise<void> => {
     await fs.writeText(path, JSON.stringify(value, null, 2))
   },
+
+  readCodexPlugins: async (_path: string): Promise<CodexPluginShape[]> => [],
+
+  writeCodexPlugin: async (
+    _path: string,
+    _plugin: CodexPluginShape,
+  ): Promise<void> => {},
+
+  deleteCodexPlugin: async (_path: string, _name: string): Promise<void> => {},
+
+  readCodexMcpServers: async (_path: string): Promise<CodexMcpServerShape[]> => [],
+
+  writeCodexMcpServer: async (
+    _path: string,
+    _server: CodexMcpServerShape,
+  ): Promise<void> => {},
+
+  deleteCodexMcpServer: async (_path: string, _name: string): Promise<void> => {},
 
   pathExists: async (path: string): Promise<boolean> => {
     const n = normalize(path)
